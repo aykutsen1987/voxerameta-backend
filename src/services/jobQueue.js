@@ -24,7 +24,7 @@ const STATUS = {
 
 const MAX_ATTEMPTS          = parseInt(process.env.JOB_MAX_ATTEMPTS, 10)       || 3;
 const PROCESSING_TIMEOUT_MS = (parseInt(process.env.JOB_TIMEOUT_SECONDS, 10)   || 3000) * 1000; // 50 dk (5 dk'lık şarkı + kontrol/yeniden deneme)
-const PENDING_TIMEOUT_MS    = (parseInt(process.env.PENDING_TIMEOUT_SECONDS, 10) || 1800) * 1000; // 30 dk
+const PENDING_TIMEOUT_MS    = (parseInt(process.env.PENDING_TIMEOUT_SECONDS, 10) || 3600) * 1000; // 60 dk (Kaggle sırası + kurulum + model indirme)
 const KEEP_FINISHED_MS      = 2 * 60 * 60 * 1000; // bitmiş işleri 2 saat tut
 
 const jobs    = new Map();
@@ -108,7 +108,7 @@ async function _pushToColab(job) {
 
 // ── Kuyruk API'si ────────────────────────────────────────────
 async function enqueue({ jobId, lyrics, processedLyrics, genre, gender, duration, language,
-                         lyricsProvider, sunoStylePrompt, voiceRefPath, melodyRefPath }) {
+                         lyricsProvider, sunoStylePrompt, voiceRefPath, melodyRefPath, cihaz }) {
   const job = {
     job_id:          jobId,
     status:          STATUS.PENDING,
@@ -122,6 +122,7 @@ async function enqueue({ jobId, lyrics, processedLyrics, genre, gender, duration
     sunoStylePrompt: sunoStylePrompt || null,
     voiceRefPath:    voiceRefPath    || null,
     melodyRefPath:   melodyRefPath   || null,
+    cihaz:           cihaz || null,      // günlük hak sahibi cihaz (başarısızlıkta iade)
     attempts:        0,
     createdAt:       Date.now(),
     updatedAt:       Date.now(),
@@ -197,11 +198,13 @@ function complete(jobId, audioUrl, note = null) {
 function fail(jobId, errorMsg) {
   const job = jobs.get(jobId);
   if (!job) return false;
+  const iadeEt = job.status !== STATUS.FAILED && job.cihaz;
   job.status    = STATUS.FAILED;
   job.error     = errorMsg;
   job.updatedAt = Date.now();
   _removePending(jobId);
   console.error(`❌ [Queue] Başarısız: ${jobId} — ${errorMsg}`);
+  if (iadeEt) { const c = job.cihaz; job.cihaz = null; require('./kapiService').iade(c); }   // başarısız iş hak harcamaz
   return true;
 }
 
@@ -234,8 +237,19 @@ async function sweep() {
   if (pending.length > 0 && _isColabAlive()) {
     await flushPending();
   }
+  // Kaggle uyandırılırken hata olduysa (örn. API reddetti) bekleyen işler 1 saat beklemesin
+  if (pending.length > 0 && !_isColabAlive() && Date.now() - _lastKapiCheck > 30000) {
+    _lastKapiCheck = Date.now();
+    const kapi = require('./kapiService');
+    const ilk = jobs.get(pending[0]);
+    if (kapi.enabled() && ilk && ilk.cihaz) {
+      const d = await kapi.durum(ilk.cihaz);
+      if (d && d.hata) for (const id of [...pending]) fail(id, 'Sistem başlatılamadı: ' + d.hata);
+    }
+  }
 }
 
+let _lastKapiCheck = 0;
 const _timer = setInterval(() => { sweep().catch(e => console.error('sweep hatası:', e.message)); }, 30 * 1000);
 if (_timer.unref) _timer.unref();
 

@@ -19,6 +19,8 @@ let _lastSeen  = 0;   // ms — Colab'dan gelen son kayıt/heartbeat
 let _message   = '';  // Colab hücresindeki APP_MESSAGE (uygulamada gösterilir)
 let _activeSince = 0; // ms — Colab oturumu / mesaj en son ne zaman değişti (uygulama mesajı bir kez göstersin diye)
 const DEFAULT_MESSAGE = 'Sistem hazır! Şarkını şimdi oluşturabilirsin 🎵';
+const PUSH_MIN_GAP_MS = (parseInt(process.env.PUSH_MIN_GAP_MINUTES, 10) || 180) * 60 * 1000; // art arda bildirim arası en az 3 saat
+let _lastPushAt = 0;
 const ALIVE_MS = (parseInt(process.env.COLAB_ALIVE_SECONDS, 10) || 360) * 1000;
 
 function getColabUrl() { return _colabUrl; }
@@ -59,11 +61,19 @@ router.post('/register', express.json(), requireColabSecret, async (req, res) =>
   const changed  = newUrl !== _colabUrl;
   const wasAlive = isColabAlive();   // heartbeat kesilmişse (Colab kapanıp aynı adresle geri geldiyse) yeni aktivasyon sayılır
   const newMsg   = String((req.body && req.body.message) || '').trim().slice(0, 200);
-  if (changed || !wasAlive || newMsg !== _message || !_activeSince) _activeSince = Date.now();
+  const newActivation = changed || !wasAlive;
+  if (newActivation || newMsg !== _message || !_activeSince) _activeSince = Date.now();
   _message  = newMsg;
   _colabUrl = newUrl;
   _lastSeen = Date.now();
   process.env.COLAB_URL = newUrl;
+
+  // Yeni aktivasyon → telefonlara anlık bildirim (uygulama kapalıyken de gelir). Hata verirse kayıt etkilenmez.
+  if (newActivation && Date.now() - _lastPushAt >= PUSH_MIN_GAP_MS) {
+    const a = getAnnouncement();
+    require('../services/pushService').sendStatus({ id: a.id, body: a.message })
+      .then(r => { if (r.ok) _lastPushAt = Date.now(); });
+  }
 
   let flushed = 0, requeued = 0;
   try {
@@ -77,6 +87,19 @@ router.post('/register', express.json(), requireColabSecret, async (req, res) =>
 
   if (changed) console.log(`✅ [Colab Register] Yeni Colab oturumu → ${newUrl} (flush=${flushed}, requeue=${requeued})`);
   res.json({ ok: true, changed, flushed, requeued });
+});
+
+// Kaggle: uyku moduna geçerken haber verir → sistem hemen "kapalı" görünür (heartbeat zaman aşımını beklemeden)
+router.post('/kapat', express.json(), requireColabSecret, (req, res) => {
+  _lastSeen = 0; _colabUrl = null; process.env.COLAB_URL = '';
+  console.log('😴 [Colab Register] Worker uyku moduna geçti (kapat)');
+  res.json({ ok: true });
+});
+
+// Bildirim kurulumunu denemek için: curl -X POST https://<adres>/api/colab/test-push -H "X-Colab-Secret: <şifre>"
+router.post('/test-push', requireColabSecret, async (req, res) => {
+  const r = await require('../services/pushService').sendStatus({ id: `test-${Date.now()}`, body: 'Test bildirimi: sistem hazır 🎵' });
+  res.status(r.ok ? 200 : 503).json(r);
 });
 
 // Durum (debug) — tam adresi dışarı vermez

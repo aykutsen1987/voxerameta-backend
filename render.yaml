@@ -34,3 +34,9 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: KAPI_URL              # Kaggle kapısı = Görsel3D Render adresi
+        value: https://gorsel3d.onrender.com
+      - key: KAPI_SECRET           # Görsel3D Render'daki KAPI_SECRET ile AYNI (en az 16 karakter)
+        sync: false
+      - key: PENDING_TIMEOUT_SECONDS
+        value: 3600

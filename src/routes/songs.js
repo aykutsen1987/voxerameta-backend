@@ -19,6 +19,13 @@ const fs      = require('fs');
 const { prepareLyrics } = require('../services/freeAiService');
 const queue = require('../services/jobQueue');
 const { isColabAlive } = require('./colab_register');
+const kapi = require('../services/kapiService');
+
+// Cihaz kimliği: uygulama X-Cihaz başlığında 'and-<ANDROID_ID>' gönderir (günlük hak bu kimliğe bağlıdır)
+function _cihaz(req) {
+  const c = String(req.headers['x-cihaz'] || '').trim();
+  return /^[A-Za-z0-9_-]{16,64}$/.test(c) ? c : '';
+}
 
 const MAX_LYRICS_CHARS  = 4000;
 // Uygulama süreyi sözlerden otomatik hesaplar: 1:30-3:30 (90-210 sn). Sunucu bu aralığın dışındaki değerleri sıkıştırır.
@@ -122,6 +129,17 @@ router.post('/generate-song', async (req, res) => {
   }
 
   const colabAlive = isColabAlive();
+
+  // Kapı: çalışma saati, günlük hak (cihaz başına 4), tek GPU kuralı; sistem kapalıysa Kaggle'ı uyandırır
+  const cihaz = _cihaz(req);
+  let hakAlindi = false, hak = null;
+  if (kapi.enabled()) {
+    if (!cihaz) return res.status(400).json({ error: 'Uygulamayı güncelle: cihaz kimliği gönderilmedi' });
+    const g = await kapi.baslat(cihaz, !colabAlive);
+    if (!g.ok) return res.status(g.kod === 403 || g.kod === 429 || g.kod === 409 ? g.kod : 503).json({ error: g.mesaj, dialog: g.dialog });
+    hakAlindi = true; hak = g.hak;
+  }
+
   if (!colabAlive) {
     console.warn(`⚠️  Colab bağlı değil — istek kuyruğa alınıyor (Colab bağlanınca otomatik işlenecek)`);
   }
@@ -159,6 +177,7 @@ router.post('/generate-song', async (req, res) => {
     sunoStylePrompt:  sunoStylePrompt || null,
     voiceRefPath:     voice_ref_path  || null,
     melodyRefPath:    melody_ref_path || null,
+    cihaz:            hakAlindi ? cihaz : null,   // iş başarısız olursa hak iade edilir
   }).catch(err => console.error(`❌ [${jobId}] enqueue hatası: ${err.message}`));
 
   res.status(202).json({
@@ -172,6 +191,7 @@ router.post('/generate-song', async (req, res) => {
     gender:         safeGender,
     duration:       safeDur,
     colabConnected: colabAlive,
+    hak,
   });
 });
 
