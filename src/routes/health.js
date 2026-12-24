@@ -33,7 +33,7 @@ router.get('/health', (req, res) => {
     colabMessage:     announce.message,   // uygulamada bir kez gösterilir
     colabMessageId:   announce.id,
     colabSecret:    !!process.env.COLAB_SECRET,
-    message:        `Colab: ${colabConnected ? '✅ Bağlı' : '❌ Bağlı değil'} | Söz modu: ${(process.env.LYRICS_MODE || 'preserve')}`,
+    message:        `Sistem: ${colabConnected ? '✅ Hazır' : '❌ Kapalı'} | Söz modu: ${(process.env.LYRICS_MODE || 'preserve')}`,
   });
 });
 

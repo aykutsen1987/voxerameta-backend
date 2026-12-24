@@ -91,11 +91,11 @@ async function _pushToColab(job) {
     console.error(`❌ [Queue] Colab PUSH hatası (${job.job_id}): ${code || ''} ${err.message}`);
 
     if (code === 401 || code === 403) {
-      fail(job.job_id, 'Colab secret uyuşmuyor — Colab ve Render’daki COLAB_SECRET aynı olmalı.');
+      fail(job.job_id, 'Sistem gizli anahtarı uyuşmuyor (yönetici ayarı gerekli).');
       return true;
     }
     if (job.attempts >= MAX_ATTEMPTS) {
-      fail(job.job_id, `Colab’a ulaşılamadı (${MAX_ATTEMPTS} deneme). Colab hücresi açık mı?`);
+      fail(job.job_id, `Sisteme ulaşılamadı (${MAX_ATTEMPTS} deneme). Biraz sonra tekrar dene.`);
       return true;
     }
     // Geçici hata: PENDING'e geri al, sonraki süpürmede tekrar denenecek
@@ -108,7 +108,7 @@ async function _pushToColab(job) {
 
 // ── Kuyruk API'si ────────────────────────────────────────────
 async function enqueue({ jobId, lyrics, processedLyrics, genre, gender, duration, language,
-                         lyricsProvider, sunoStylePrompt, voiceRefPath, melodyRefPath, cihaz }) {
+                         lyricsProvider, sunoStylePrompt, voiceRefPath, melodyRefPath, cihaz, kapiBekle }) {
   const job = {
     job_id:          jobId,
     status:          STATUS.PENDING,
@@ -123,6 +123,7 @@ async function enqueue({ jobId, lyrics, processedLyrics, genre, gender, duration
     voiceRefPath:    voiceRefPath    || null,
     melodyRefPath:   melodyRefPath   || null,
     cihaz:           cihaz || null,      // günlük hak sahibi cihaz (başarısızlıkta iade)
+    kapiBekle:       kapiBekle || null,  // GPU öbür serviste meşgul: sıra gelince hak alınıp sistem açılır (cihaz kimliği)
     attempts:        0,
     createdAt:       Date.now(),
     updatedAt:       Date.now(),
@@ -132,6 +133,7 @@ async function enqueue({ jobId, lyrics, processedLyrics, genre, gender, duration
   jobs.set(jobId, job);
   _addPending(jobId);
   console.log(`📥 [Queue] Eklendi: ${jobId}`);
+  if (job.kapiBekle) return job;   // sırası gelince süpürme (sweep) hak alıp sistemi açar
 
   try {
     const handled = await _pushToColab(job);
@@ -154,6 +156,7 @@ async function flushPending() {
     for (const jobId of [...pending]) {
       const job = jobs.get(jobId);
       if (!job || job.status !== STATUS.PENDING) { _removePending(jobId); continue; }
+      if (job.kapiBekle) continue;            // henüz sırası gelmedi (GPU başka serviste)
       const ok = await _pushToColab(job);
       if (ok && job.status === STATUS.PROCESSING) pushed++;
     }
@@ -170,7 +173,7 @@ function requeueProcessing() {
   for (const job of jobs.values()) {
     if (job.status !== STATUS.PROCESSING) continue;
     if ((job.attempts || 0) >= MAX_ATTEMPTS) {
-      fail(job.job_id, 'Colab oturumu kapandı ve deneme hakkı bitti. Şarkıyı tekrar oluşturun.');
+      fail(job.job_id, 'Sistem oturumu kapandı ve deneme hakkı bitti. Şarkıyı tekrar oluştur.');
       continue;
     }
     job.status    = STATUS.PENDING;
@@ -227,11 +230,24 @@ async function sweep() {
   const now = Date.now();
   for (const job of jobs.values()) {
     if (job.status === STATUS.PROCESSING && now - job.updatedAt > PROCESSING_TIMEOUT_MS) {
-      fail(job.job_id, 'Zaman aşımı: Colab sonuç göndermedi. Colab oturumu kapanmış olabilir, tekrar deneyin.');
+      fail(job.job_id, 'Zaman aşımı: sistem sonuç göndermedi. Sistem kapanmış olabilir, tekrar deneyin.');
     } else if (job.status === STATUS.PENDING && now - job.createdAt > PENDING_TIMEOUT_MS) {
-      fail(job.job_id, 'Colab 30 dakikadır bağlanmadı. Colab hücresini çalıştırıp tekrar deneyin.');
+      fail(job.job_id, 'Sistem uzun süredir açılamadı. Biraz sonra tekrar dene.');
     } else if ((job.status === STATUS.COMPLETED || job.status === STATUS.FAILED) && now - job.updatedAt > KEEP_FINISHED_MS) {
       jobs.delete(job.job_id);
+    }
+  }
+  // GPU Görsel3D'de meşgulse sıraya alınmış işler: sıra gelince hak alınır ve sistem açılır
+  if (Date.now() - _lastKapiBekle > 20000) {
+    _lastKapiBekle = Date.now();
+    const kapi = require('./kapiService');
+    for (const id of [...pending]) {
+      const job = jobs.get(id);
+      if (!job || job.status !== STATUS.PENDING || !job.kapiBekle) continue;
+      const g = await kapi.baslat(job.kapiBekle, true);
+      if (g.ok) { job.cihaz = job.kapiBekle; job.kapiBekle = null; console.log(`▶️ [Queue] Sıra geldi, sistem açılıyor: ${id}`); }
+      else if (g.kod === 403 || g.kod === 429) { job.kapiBekle = null; fail(id, g.mesaj); }
+      break;   // her turda en fazla bir istek
     }
   }
   if (pending.length > 0 && _isColabAlive()) {
@@ -250,6 +266,7 @@ async function sweep() {
 }
 
 let _lastKapiCheck = 0;
+let _lastKapiBekle = 0;
 const _timer = setInterval(() => { sweep().catch(e => console.error('sweep hatası:', e.message)); }, 30 * 1000);
 if (_timer.unref) _timer.unref();
 

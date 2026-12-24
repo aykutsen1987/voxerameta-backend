@@ -132,12 +132,15 @@ router.post('/generate-song', async (req, res) => {
 
   // Kapı: çalışma saati, günlük hak (cihaz başına 4), tek GPU kuralı; sistem kapalıysa Kaggle'ı uyandırır
   const cihaz = _cihaz(req);
-  let hakAlindi = false, hak = null;
+  let hakAlindi = false, hak = null, kapiBekle = false;
   if (kapi.enabled()) {
     if (!cihaz) return res.status(400).json({ error: 'Uygulamayı güncelle: cihaz kimliği gönderilmedi' });
     const g = await kapi.baslat(cihaz, !colabAlive);
-    if (!g.ok) return res.status(g.kod === 403 || g.kod === 429 || g.kod === 409 ? g.kod : 503).json({ error: g.mesaj, dialog: g.dialog });
-    hakAlindi = true; hak = g.hak;
+    if (!g.ok && g.kod === 409) {
+      kapiBekle = true;            // GPU şu an Görsel3D'de: reddetme, sıraya al (sıra gelince hak alınır, sistem açılır)
+    } else if (!g.ok) {
+      return res.status(g.kod === 403 || g.kod === 429 ? g.kod : 503).json({ error: g.mesaj, dialog: g.dialog });
+    } else { hakAlindi = true; hak = g.hak; }
   }
 
   if (!colabAlive) {
@@ -178,14 +181,17 @@ router.post('/generate-song', async (req, res) => {
     voiceRefPath:     voice_ref_path  || null,
     melodyRefPath:    melody_ref_path || null,
     cihaz:            hakAlindi ? cihaz : null,   // iş başarısız olursa hak iade edilir
+    kapiBekle:        kapiBekle ? cihaz : null,
   }).catch(err => console.error(`❌ [${jobId}] enqueue hatası: ${err.message}`));
 
   res.status(202).json({
     id:             jobId,
     status:         'pending',
-    message:        colabAlive
-      ? '✅ Kuyruğa alındı.'
-      : '⏳ Kuyruğa alındı, Colab şu an bağlı değil — bağlanınca otomatik başlayacak.',
+    message:        kapiBekle
+      ? '⏳ Sırada: sistem şu an Görsel3D için kullanılıyor, bitince şarkın otomatik başlayacak.'
+      : colabAlive
+        ? '✅ Kuyruğa alındı.'
+        : '⏳ Kuyruğa alındı, sistem açılıyor — hazır olunca otomatik başlayacak.',
     pollUrl:        `/api/v1/song-status?id=${jobId}`,
     genre:          safeGenre,
     gender:         safeGender,
@@ -239,7 +245,7 @@ router.get('/song-status', (req, res) => {
     return res.status(200).json({
       id:     jobId,
       status: 'failed',
-      error:  job.error || 'Colab bağlantı hatası. Colab açık mı kontrol edin.',
+      error:  job.error || 'Sistem bağlantı hatası. Biraz sonra tekrar dene.',
       processingTime,
     });
   }
@@ -249,8 +255,8 @@ router.get('/song-status', (req, res) => {
     status:         job.status,
     processingTime,
     message: job.status === 'processing'
-      ? '⏳ Colab pipeline çalışıyor...'
-      : '⏳ Colab worker\'ı bekleniyor...',
+      ? '⏳ Şarkı üretiliyor...'
+      : '⏳ Sistemin açılması bekleniyor...',
   });
 });
 
