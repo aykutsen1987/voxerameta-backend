@@ -135,7 +135,7 @@ router.post('/generate-song', async (req, res) => {
   let hakAlindi = false, hak = null, kapiBekle = false;
   if (kapi.enabled()) {
     if (!cihaz) return res.status(400).json({ error: 'Uygulamayı güncelle: cihaz kimliği gönderilmedi' });
-    const g = await kapi.baslat(cihaz, !colabAlive);
+    const g = await kapi.baslat(cihaz, !colabAlive, String(req.headers['x-admin-key'] || ''));
     if (!g.ok && g.kod === 409) {
       kapiBekle = true;            // GPU şu an Görsel3D'de: reddetme, sıraya al (sıra gelince hak alınır, sistem açılır)
     } else if (!g.ok) {

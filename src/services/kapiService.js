@@ -37,10 +37,10 @@ async function _post(yol, govde, zaman = 70000) {
  * Şarkı isteği için izin al: saat + hak (+ gerekirse Kaggle'ı uyandır).
  * Döner: { ok:true, hak } ya da { ok:false, kod, mesaj, dialog }
  */
-async function baslat(cihaz, uyandir) {
+async function baslat(cihaz, uyandir, admin) {
   if (!enabled()) return { ok: true, hak: null };
   try {
-    const r = await _post('/kapi/baslat', { istemci: cihaz, uyandir: !!uyandir });
+    const r = await _post('/kapi/baslat', { istemci: cihaz, uyandir: !!uyandir, admin: admin || '' });
     const j = r.data || {};
     if (r.status === 200) return { ok: true, hak: j.hak || null };
     return { ok: false, kod: r.status, mesaj: j.hata || `Kapı hatası (${r.status})`, dialog: j.dialog || '' };
